@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Redisson 分布式冲突诊断平台</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 0;
+            background-color: #f5f7fa;
+        }
+        .header {
+            background-color: #2c3e50;
+            color: white;
+            padding: 15px 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .header h1 {
+            margin: 0;
+            font-size: 24px;
+        }
+        .nav {
+            background-color: #34495e;
+            color: white;
+            padding: 10px 20px;
+        }
+        .nav button {
+            background-color: #3498db;
+            color: white;
+            border: none;
+            padding: 8px 15px;
+            margin-right: 10px;
+            cursor: pointer;
+            border-radius: 4px;
+        }
+        .nav button:hover {
+            background-color: #2980b9;
+        }
+        .container {
+            display: flex;
+            flex-wrap: wrap;
+            padding: 20px;
+        }
+        .panel {
+            background-color: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+            margin: 10px;
+            padding: 20px;
+            flex: 1;
+            min-width: 300px;
+        }
+        .panel h2 {
+            margin-top: 0;
+            font-size: 18px;
+            color: #2c3e50;
+        }
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-top: 15px;
+        }
+        .stat-card {
+            background-color: #3498db;
+            color: white;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+        }
+        .stat-card h3 {
+            margin: 0 0 5px 0;
+            font-size: 14px;
+        }
+        .stat-card .value {
+            font-size: 24px;
+            font-weight: bold;
+        }
+        .lock-list, .transaction-list {
+            margin-top: 15px;
+            max-height: 300px;
+            overflow-y: auto;
+        }
+        .lock-item, .transaction-item {
+            padding: 10px;
+            border-bottom: 1px solid #eee;
+        }
+        .lock-item:last-child, .transaction-item:last-child {
+            border-bottom: none;
+        }
+        .lock-item.locked {
+            background-color: #fff5f5;
+        }
+        .transaction-item.active {
+            background-color: #f0f8ff;
+        }
+        .deadlock-alert {
+            background-color: #ffebee;
+            color: #c62828;
+            padding: 15px;
+            border-radius: 8px;
+            margin-top: 15px;
+        }
+        .release-btn {
+            background-color: #e74c3c;
+            color: white;
+            border: none;
+            padding: 6px 12px;
+            cursor: pointer;
+            border-radius: 4px;
+            font-size: 12px;
+        }
+        .release-btn:hover {
+            background-color: #c0392b;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Redisson 分布式冲突诊断平台</h1>
+        <div>实时监控中心</div>
+    </div>
+    
+    <div class="nav">
+        <button onclick="triggerCollect()">手动收集数据</button>
+        <button onclick="triggerDeadlockDetection()">检测死锁</button>
+        <button onclick="clearData()">清除数据</button>
+    </div>
+    
+    <div class="container">
+        <!-- 统计概览 -->
+        <div class="panel">
+            <h2>统计概览</h2>
+            <div class="stats-grid">
+                <div class="stat-card">
+                    <h3>活跃锁数量</h3>
+                    <div class="value" id="activeLocks">0</div>
+                </div>
+                <div class="stat-card">
+                    <h3>等待锁数量</h3>
+                    <div class="value" id="waitingLocks">0</div>
+                </div>
+                <div class="stat-card">
+                    <h3>活跃事务</h3>
+                    <div class="value" id="activeTransactions">0</div>
+                </div>
+                <div class="stat-card">
+                    <h3>死锁数量</h3>
+                    <div class="value" id="deadlockCount">0</div>
+                </div>
+            </div>
+        </div>
+        
+        <!-- 锁状态监控 -->
+        <div class="panel">
+            <h2>锁状态监控</h2>
+            <div class="lock-list" id="lockList">
+                <p>暂无锁数据</p>
+            </div>
+        </div>
+        
+        <!-- 事务状态监控 -->
+        <div class="panel">
+            <h2>事务状态监控</h2>
+            <div class="transaction-list" id="transactionList">
+                <p>暂无事务数据</p>
+            </div>
+        </div>
+        
+        <!-- 死锁检测结果 -->
+        <div class="panel">
+            <h2>死锁检测结果</h2>
+            <div id="deadlockResult">
+                <p>未检测到死锁</p>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/sockjs-client/1.5.1/sockjs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/stomp.js/2.3.3/stomp.min.js"></script>
+    <script>
+        // 连接WebSocket
+        const socket = new SockJS('/ws-monitor');
+        const stompClient = Stomp.over(socket);
+        
+        stompClient.connect({}, function(frame) {
+            console.log('Connected: ' + frame);
+            
+            // 订阅锁统计数据
+            stompClient.subscribe('/topic/lock-stats', function(message) {
+                const lockStats = JSON.parse(message.body);
+                updateLockStats(lockStats);
+            });
+            
+            // 订阅事务统计数据
+            stompClient.subscribe('/topic/transaction-stats', function(message) {
+                const transactionStats = JSON.parse(message.body);
+                updateTransactionStats(transactionStats);
+            });
+            
+            // 订阅死锁检测结果
+            stompClient.subscribe('/topic/deadlock-result', function(message) {
+                const deadlockResult = JSON.parse(message.body);
+                updateDeadlockResult(deadlockResult);
+            });
+        });
+        
+        // 更新锁统计数据
+        function updateLockStats(lockStats) {
+            const lockList = document.getElementById('lockList');
+            const activeLocks = document.getElementById('activeLocks');
+            
+            if (lockStats.length === 0) {
+                lockList.innerHTML = '<p>暂无锁数据</p>';
+                activeLocks.textContent = '0';
+                return;
+            }
+            
+            activeLocks.textContent = lockStats.filter(lock => lock.locked).length;
+            
+            let html = '';
+            lockStats.forEach(lock => {
+                const status = lock.locked ? 'locked' : 'unlocked';
+                html += `
+                    <div class="lock-item ${status}">
+                        <strong>${lock.lockName}</strong>
+                        <div>类型: ${lock.lockType}</div>
+                        <div>状态: ${lock.locked ? '已锁定' : '未锁定'}</div>
+                        <div>持有者: ${lock.heldByCurrentThread ? '当前线程' : '其他线程'}</div>
+                        <div>持有次数: ${lock.holdCount}</div>
+                        <div>时间: ${new Date(lock.timestamp).toLocaleString()}</div>
+                    </div>
+                `;
+            });
+            lockList.innerHTML = html;
+        }
+        
+        // 更新事务统计数据
+        function updateTransactionStats(transactionStats) {
+            const transactionList = document.getElementById('transactionList');
+            const activeTransactions = document.getElementById('activeTransactions');
+            
+            activeTransactions.textContent = transactionStats.length;
+            
+            if (transactionStats.length === 0) {
+                transactionList.innerHTML = '<p>暂无事务数据</p>';
+                return;
+            }
+            
+            let html = '';
+            transactionStats.forEach(transaction => {
+                html += `
+                    <div class="transaction-item ${transaction.status.toLowerCase()}">
+                        <strong>${transaction.transactionId}</strong>
+                        <div>类型: ${transaction.transactionType}</div>
+                        <div>状态: ${transaction.status}</div>
+                        <div>线程: ${transaction.threadName} (${transaction.threadId})</div>
+                        <div>时间: ${new Date(transaction.timestamp).toLocaleString()}</div>
+                    </div>
+                `;
+            });
+            transactionList.innerHTML = html;
+        }
+        
+        // 更新死锁检测结果
+        function updateDeadlockResult(deadlockResult) {
+            const deadlockResultDiv = document.getElementById('deadlockResult');
+            const deadlockCount = document.getElementById('deadlockCount');
+            
+            deadlockCount.textContent = deadlockResult.hasDeadlock ? deadlockResult.deadlockChains.length : 0;
+            
+            if (!deadlockResult.hasDeadlock) {
+                deadlockResultDiv.innerHTML = '<p>未检测到死锁</p>';
+                return;
+            }
+            
+            let html = '<div class="deadlock-alert">';
+            html += '<h3>检测到死锁！</h3>';
+            
+            deadlockResult.deadlockChains.forEach((chain, index) => {
+                html += `<div style="margin-top: 10px;">
+                    <strong>死锁链 ${index + 1}：</strong>
+                    <ul>`;
+                
+                chain.lockHolders.forEach((holder, hIndex) => {
+                    html += `<li>
+                        线程 ${holder.threadName} (${holder.threadId}) 持有锁 ${holder.lockName}，等待锁 ${chain.lockHolders[(hIndex + 1) % chain.lockHolders.length].lockName}
+                    </li>`;
+                });
+                
+                html += '</ul></div>';
+            });
+            
+            html += '<button class="release-btn" onclick="releaseDeadlock()">一键释放死锁</button>';
+            html += '</div>';
+            
+            deadlockResultDiv.innerHTML = html;
+        }
+        
+        // 手动触发数据收集
+        function triggerCollect() {
+            fetch('/api/collect', { method: 'POST' })
+                .then(response => response.text())
+                .then(data => alert(data))
+                .catch(error => console.error('Error:', error));
+        }
+        
+        // 手动触发死锁检测
+        function triggerDeadlockDetection() {
+            fetch('/api/detect-deadlocks', { method: 'POST' })
+                .then(response => response.json())
+                .then(result => updateDeadlockResult(result))
+                .catch(error => console.error('Error:', error));
+        }
+        
+        // 释放死锁
+        function releaseDeadlock() {
+            if (confirm('确定要释放所有死锁吗？')) {
+                fetch('/api/release-deadlock', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify([]) // 需要传递实际的锁名称
+                })
+                .then(response => response.json())
+                .then(success => {
+                    if (success) {
+                        alert('死锁释放成功');
+                        triggerDeadlockDetection();
+                    } else {
+                        alert('死锁释放失败');
+                    }
+                })
+                .catch(error => console.error('Error:', error));
+            }
+        }
+        
+        // 清除数据
+        function clearData() {
+            document.getElementById('lockList').innerHTML = '<p>暂无锁数据</p>';
+            document.getElementById('transactionList').innerHTML = '<p>暂无事务数据</p>';
+            document.getElementById('deadlockResult').innerHTML = '<p>未检测到死锁</p>';
+            document.getElementById('activeLocks').textContent = '0';
+            document.getElementById('waitingLocks').textContent = '0';
+            document.getElementById('activeTransactions').textContent = '0';
+            document.getElementById('deadlockCount').textContent = '0';
+        }
+    </script>
+</body>
+</html>

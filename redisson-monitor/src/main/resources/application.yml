@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: redisson-monitor
+  redis:
+    redisson:
+      config: classpath:redisson.yaml
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+
+influxdb:
+  url: http://localhost:8086
+  token: your-token
+  org: your-org
+  bucket: redisson-monitor
+  enabled: true

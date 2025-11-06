@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Redisson 分布式组件全景监控中心</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+
+        header {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 20px 30px;
+            border-radius: 10px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+            backdrop-filter: blur(10px);
+            margin-bottom: 30px;
+        }
+
+        h1 {
+            color: #333;
+            font-size: 2.5rem;
+            font-weight: 700;
+            text-align: center;
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+
+        .stat-card {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 25px;
+            border-radius: 10px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+            backdrop-filter: blur(10px);
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+        }
+
+        .stat-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 12px 48px rgba(0, 0, 0, 0.15);
+        }
+
+        .stat-title {
+            color: #667eea;
+            font-size: 1.2rem;
+            font-weight: 600;
+            margin-bottom: 15px;
+        }
+
+        .stat-value {
+            color: #333;
+            font-size: 2.5rem;
+            font-weight: 700;
+            margin-bottom: 10px;
+        }
+
+        .stat-label {
+            color: #666;
+            font-size: 0.9rem;
+        }
+
+        .chart-container {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+            backdrop-filter: blur(10px);
+            margin-bottom: 30px;
+        }
+
+        .chart-title {
+            color: #333;
+            font-size: 1.5rem;
+            font-weight: 600;
+            margin-bottom: 20px;
+            text-align: center;
+        }
+
+        #lock-chart, #limiter-chart {
+            height: 400px;
+        }
+
+        .heatmap-container {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+            backdrop-filter: blur(10px);
+            margin-bottom: 30px;
+        }
+
+        #lock-heatmap {
+            height: 300px;
+        }
+
+        .legend {
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+            margin-top: 20px;
+        }
+
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .legend-color {
+            width: 20px;
+            height: 20px;
+            border-radius: 4px;
+        }
+
+        .legend-text {
+            color: #666;
+            font-size: 0.9rem;
+        }
+
+        footer {
+            background: rgba(255, 255, 255, 0.95);
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+            backdrop-filter: blur(10px);
+            text-align: center;
+            color: #666;
+            font-size: 0.9rem;
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1.6.1/dist/sockjs.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>🔒 Redisson 分布式组件全景监控中心</h1>
+        </header>
+
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="stat-title">总锁数量</div>
+                <div class="stat-value" id="total-locks">0</div>
+                <div class="stat-label">当前活跃锁</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-title">总限流器数量</div>
+                <div class="stat-value" id="total-limiters">0</div>
+                <div class="stat-label">当前活跃限流器</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-title">锁竞争次数</div>
+                <div class="stat-value" id="lock-contention">0</div>
+                <div class="stat-label">最近1分钟</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-title">限流次数</div>
+                <div class="stat-value" id="rate-limit">0</div>
+                <div class="stat-label">最近1分钟</div>
+            </div>
+        </div>
+
+        <div class="chart-container">
+            <div class="chart-title">锁状态趋势图</div>
+            <canvas id="lock-chart"></canvas>
+        </div>
+
+        <div class="chart-container">
+            <div class="chart-title">限流器状态趋势图</div>
+            <canvas id="limiter-chart"></canvas>
+        </div>
+
+        <div class="heatmap-container">
+            <div class="chart-title">锁竞争热力图</div>
+            <div id="lock-heatmap">
+                <!-- 热力图将通过JavaScript生成 -->
+                <div style="display: flex; flex-wrap: wrap; gap: 10px; justify-content: center;">
+                    <div class="legend">
+                        <div class="legend-item">
+                            <div class="legend-color" style="background: #228B22;"></div>
+                            <span class="legend-text">低竞争</span>
+                        </div>
+                        <div class="legend-item">
+                            <div class="legend-color" style="background: #FFD700;"></div>
+                            <span class="legend-text">中竞争</span>
+                        </div>
+                        <div class="legend-item">
+                            <div class="legend-color" style="background: #FF4500;"></div>
+                            <span class="legend-text">高竞争</span>
+                        </div>
+                        <div class="legend-item">
+                            <div class="legend-color" style="background: #8B0000;"></div>
+                            <span class="legend-text">严重竞争</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <footer>
+            <p>Redisson Monitor © 2024 | 实时监控分布式锁与限流器运行状态</p>
+        </footer>
+    </div>
+
+    <script>
+        // WebSocket连接
+        const socket = new SockJS('/ws-monitor');
+        const stompClient = Stomp.over(socket);
+
+        // 图表配置
+        const lockChartConfig = {
+            type: 'line',
+            data: {
+                labels: [],
+                datasets: [
+                    {
+                        label: '已锁定',
+                        data: [],
+                        borderColor: '#FF6384',
+                        backgroundColor: 'rgba(255, 99, 132, 0.1)',
+                        fill: true,
+                        tension: 0.4
+                    },
+                    {
+                        label: '未锁定',
+                        data: [],
+                        borderColor: '#36A2EB',
+                        backgroundColor: 'rgba(54, 162, 235, 0.1)',
+                        fill: true,
+                        tension: 0.4
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: {
+                    duration: 300
+                },
+                plugins: {
+                    legend: {
+                        position: 'top'
+                    }
+                },
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        title: {
+                            display: true,
+                            text: '锁数量'
+                        }
+                    },
+                    x: {
+                        title: {
+                            display: true,
+                            text: '时间'
+                        }
+                    }
+                }
+            }
+        };
+
+        const limiterChartConfig = {
+            type: 'line',
+            data: {
+                labels: [],
+                datasets: [
+                    {
+                        label: '可用许可证',
+                        data: [],
+                        borderColor: '#4BC0C0',
+                        backgroundColor: 'rgba(75, 192, 192, 0.1)',
+                        fill: true,
+                        tension: 0.4
+                    }
+                ]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                animation: {
+                    duration: 300
+                },
+                plugins: {
+                    legend: {
+                        position: 'top'
+                    }
+                },
+                scales: {
+                    y: {
+                        beginAtZero: true,
+                        title: {
+                            display: true,
+                            text: '许可证数量'
+                        }
+                    },
+                    x: {
+                        title: {
+                            display: true,
+                            text: '时间'
+                        }
+                    }
+                }
+            }
+        };
+
+        // 初始化图表
+        const lockChart = new Chart(document.getElementById('lock-chart'), lockChartConfig);
+        const limiterChart = new Chart(document.getElementById('limiter-chart'), limiterChartConfig);
+
+        // 连接WebSocket
+        stompClient.connect({}, function(frame) {
+            console.log('Connected: ' + frame);
+            
+            // 订阅锁统计数据
+            stompClient.subscribe('/topic/lock-stats', function(message) {
+                const lockStats = JSON.parse(message.body);
+                updateLockStats(lockStats);
+            });
+
+            // 订阅限流器统计数据
+            stompClient.subscribe('/topic/limiter-stats', function(message) {
+                const limiterStats = JSON.parse(message.body);
+                updateLimiterStats(limiterStats);
+            });
+        });
+
+        // 更新锁统计数据
+        function updateLockStats(lockStats) {
+            const totalLocks = lockStats.length;
+            const lockedLocks = lockStats.filter(stat => stat.locked).length;
+            const unlockedLocks = totalLocks - lockedLocks;
+
+            // 更新卡片数据
+            document.getElementById('total-locks').textContent = totalLocks;
+            document.getElementById('lock-contention').textContent = lockedLocks;
+
+            // 更新图表
+            const now = new Date();
+            const timeLabel = now.toLocaleTimeString();
+
+            lockChartConfig.data.labels.push(timeLabel);
+            lockChartConfig.data.datasets[0].data.push(lockedLocks);
+            lockChartConfig.data.datasets[1].data.push(unlockedLocks);
+
+            // 保持最多显示20个数据点
+            if (lockChartConfig.data.labels.length > 20) {
+                lockChartConfig.data.labels.shift();
+                lockChartConfig.data.datasets[0].data.shift();
+                lockChartConfig.data.datasets[1].data.shift();
+            }
+
+            lockChart.update('none');
+
+            // 更新热力图
+            updateHeatmap(lockStats);
+        }
+
+        // 更新限流器统计数据
+        function updateLimiterStats(limiterStats) {
+            const totalLimiters = limiterStats.length;
+            const avgAvailablePermits = totalLimiters > 0 
+                ? Math.round(limiterStats.reduce((sum, stat) => sum + stat.availablePermits, 0) / totalLimiters)
+                : 0;
+
+            // 更新卡片数据
+            document.getElementById('total-limiters').textContent = totalLimiters;
+            document.getElementById('rate-limit').textContent = avgAvailablePermits;
+
+            // 更新图表
+            const now = new Date();
+            const timeLabel = now.toLocaleTimeString();
+
+            limiterChartConfig.data.labels.push(timeLabel);
+            limiterChartConfig.data.datasets[0].data.push(avgAvailablePermits);
+
+            // 保持最多显示20个数据点
+            if (limiterChartConfig.data.labels.length > 20) {
+                limiterChartConfig.data.labels.shift();
+                limiterChartConfig.data.datasets[0].data.shift();
+            }
+
+            limiterChart.update('none');
+        }
+
+        // 更新热力图
+        function updateHeatmap(lockStats) {
+            const heatmapContainer = document.getElementById('lock-heatmap');
+            
+            // 清除现有内容
+            const existingContent = heatmapContainer.querySelector('div');
+            if (existingContent) {
+                heatmapContainer.removeChild(existingContent);
+            }
+
+            // 创建新的热力图内容
+            const heatmapContent = document.createElement('div');
+            heatmapContent.style.display = 'flex';
+            heatmapContent.style.flexWrap = 'wrap';
+            heatmapContent.style.gap = '10px';
+            heatmapContent.style.justifyContent = 'center';
+
+            lockStats.forEach(stat => {
+                const lockElement = document.createElement('div');
+                lockElement.style.padding = '15px 20px';
+                lockElement.style.borderRadius = '8px';
+                lockElement.style.backgroundColor = getHeatmapColor(stat);
+                lockElement.style.color = 'white';
+                lockElement.style.fontWeight = '600';
+                lockElement.style.boxShadow = '0 4px 12px rgba(0, 0, 0, 0.15)';
+                lockElement.style.transition = 'all 0.3s ease';
+                lockElement.style.cursor = 'pointer';
+                lockElement.title = `锁名称: ${stat.lockName}\n状态: ${stat.locked ? '已锁定' : '未锁定'}\n持有次数: ${stat.holdCount}`;
+
+                lockElement.addEventListener('mouseenter', function() {
+                    this.style.transform = 'scale(1.05)';
+                });
+
+                lockElement.addEventListener('mouseleave', function() {
+                    this.style.transform = 'scale(1)';
+                });
+
+                lockElement.textContent = stat.lockName.substring(stat.lockName.lastIndexOf('_') + 1);
+                heatmapContent.appendChild(lockElement);
+            });
+
+            heatmapContainer.appendChild(heatmapContent);
+        }
+
+        // 获取热力图颜色
+        function getHeatmapColor(stat) {
+            if (!stat.locked) {
+                return '#228B22'; // 绿色 - 未锁定
+            }
+
+            if (stat.holdCount < 3) {
+                return '#FFD700'; // 金色 - 低竞争
+            } else if (stat.holdCount < 6) {
+                return '#FF4500'; // 橙色 - 中竞争
+            } else {
+                return '#8B0000'; // 红色 - 高竞争
+            }
+        }
+
+        // 页面卸载时断开WebSocket连接
+        window.addEventListener('beforeunload', function() {
+            if (stompClient && stompClient.connected) {
+                stompClient.disconnect();
+            }
+        });
+    </script>
+</body>
+</html>

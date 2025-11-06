@@ -262,6 +262,17 @@ public final class Redisson implements RedissonClient {
     }
 
     @Override
+    public RMultiDimensionRateLimiter getMultiDimensionRateLimiter(String name) {
+        return new RedissonMultiDimensionRateLimiter(commandExecutor, name);
+    }
+
+    @Override
+    public RMultiDimensionRateLimiter getMultiDimensionRateLimiter(CommonOptions options) {
+        CommonParams params = (CommonParams) options;
+        return new RedissonMultiDimensionRateLimiter(commandExecutor.copy(params), params.getName());
+    }
+
+    @Override
     public <V> RBucket<V> getBucket(String name, Codec codec) {
         return new RedissonBucket<>(codec, commandExecutor, name);
     }

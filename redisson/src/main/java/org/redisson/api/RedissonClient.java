@@ -145,6 +145,22 @@ public interface RedissonClient {
      * @return RateLimiter object
      */
     RRateLimiter getRateLimiter(CommonOptions options);
+
+    /**
+     * Returns multi-dimension rate limiter instance by <code>name</code>
+     *
+     * @param name - name of object
+     * @return MultiDimensionRateLimiter object
+     */
+    RMultiDimensionRateLimiter getMultiDimensionRateLimiter(String name);
+
+    /**
+     * Returns multi-dimension rate limiter instance with specified <code>options</code>.
+     *
+     * @param options instance options
+     * @return MultiDimensionRateLimiter object
+     */
+    RMultiDimensionRateLimiter getMultiDimensionRateLimiter(CommonOptions options);
     
     /**
      * Returns binary stream holder instance by <code>name</code>
